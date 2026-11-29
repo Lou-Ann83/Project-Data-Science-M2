@@ -90,4 +90,96 @@ hits <- bb %>%
 saveRDS(hits, "data/hits_spotify.rds")
 nrow(hits)
 ```
+```{r}
+genius_apercu <- read_csv("data/song_lyrics.csv", n_max = 100000)
+
+glimpse(genius_apercu)
+count(genius_apercu, language, sort = TRUE)
+count(genius_apercu, tag, sort = TRUE)
+summary(genius_apercu$year)
+
+# Paroles vides ou très courtes
+genius_apercu %>%
+  mutate(n_car = nchar(lyrics)) %>%
+  summarise(vides = sum(is.na(lyrics) | n_car < 50))
+
+# Présence de balises de structure
+mean(str_detect(genius_apercu$lyrics, "\\[(Chorus|Verse|Hook|Intro)"), na.rm = TRUE)
+```
+
+```{r}
+#| eval: false
+
+cles_artistes <- unique(hits$artiste_n)
+
+garder <- function(df, pos) {
+  df %>%
+    filter(language == "en", year >= 1995, year <= 2020) %>%
+    mutate(artiste_n = norm_artiste(artist)) %>%
+    filter(artiste_n %in% cles_artistes) %>%
+    select(title, artist, artiste_n, year, views, tag, lyrics)
+}
+
+genius <- read_csv_chunked(
+  "data/song_lyrics.csv",
+  callback   = DataFrameCallback$new(garder),
+  chunk_size = 200000,
+  col_types  = cols(.default = col_character(),
+                    year     = col_integer(),
+                    views    = col_double())
+)
+
+saveRDS(genius, "data/genius_artistes_hits.rds")
+nrow(genius)
+```
+
+```{r}
+genius <- readRDS("data/genius_artistes_hits.rds")
+nrow(genius)
+```
+```{r}
+library(stringdist)
+
+# Une version par titre : la plus consultée
+genius_u <- genius %>%
+  mutate(titre_n = norm_titre(title)) %>%
+  arrange(desc(views)) %>%
+  distinct(titre_n, artiste_n, .keep_all = TRUE)
+
+# Appariement exact
+g_exact <- hits %>%
+  select(song, artist, annee, peak, titre_n, artiste_n) %>%
+  inner_join(genius_u %>% select(titre_n, artiste_n, title, year, views, tag, lyrics),
+             by = c("titre_n", "artiste_n"))
+
+# Appariement approximatif sur les hits restants
+g_flou <- hits %>%
+  select(song, artist, annee, peak, titre_n, artiste_n) %>%
+  anti_join(g_exact, by = c("song", "artist")) %>%
+  inner_join(genius_u %>% select(titre_n, artiste_n, title, year, views, tag, lyrics),
+             by = "artiste_n", suffix = c("", "_g"),
+             relationship = "many-to-many") %>%
+  mutate(sim = stringsim(titre_n, titre_n_g, method = "jw")) %>%
+  filter(sim >= 0.9) %>%
+  group_by(song, artist) %>%
+  slice_max(sim, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  select(-titre_n_g)
+
+hits_genius <- bind_rows(g_exact, g_flou)
+saveRDS(hits_genius, "data/hits_genius.rds")
+
+# Taux d'appariement global
+nrow(hits_genius) / nrow(hits)
+
+# Taux avant / après 2012
+hits %>%
+  mutate(apparie = paste(song, artist) %in% paste(hits_genius$song, hits_genius$artist),
+         periode = if_else(annee >= 2012, "après 2012", "avant 2012")) %>%
+  group_by(periode) %>%
+  summarise(n_hits = n(), taux = mean(apparie))
+
+# Appariements flous les moins sûrs, à vérifier à l'œil
+g_flou %>% select(song, title, artist, sim) %>% arrange(sim) %>% print(n = 20)
+```
 
