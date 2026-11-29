@@ -5,3 +5,89 @@ format: html
 editor: visual
 ---
 
+```{r}
+library(tidyverse)
+library(stringi)
+
+# --- 1. Chargement -----------------------------------------------------------
+billboard <- read_csv("data/charts.csv")
+
+sp_brut <- list.files("data", pattern = "dataset-of", full.names = TRUE) %>%
+  map_dfr(read_csv)
+
+# --- 2. Normalisation des titres et des artistes -----------------------------
+norm_titre <- function(x) {
+  x %>%
+    stri_trans_general("Latin-ASCII") %>%
+    str_to_lower() %>%
+    str_remove_all("\\(.*?\\)|\\[.*?\\]") %>%
+    str_remove(" - .*$") %>%
+    str_remove_all("[^a-z0-9 ]") %>%
+    str_squish()
+}
+
+norm_artiste <- function(x) {
+  x %>%
+    stri_trans_general("Latin-ASCII") %>%
+    str_to_lower() %>%
+    str_remove(" (featuring|feat\\.?|ft\\.?|with|x|&|and) .*$") %>%
+    str_remove(",.*$") %>%
+    str_remove_all("[^a-z0-9 ]") %>%
+    str_squish()
+}
+
+# Billboard : une ligne par titre classé entre 2000 et 2019
+bb <- billboard %>%
+  filter(year(date) >= 2000, year(date) <= 2019) %>%
+  group_by(song, artist) %>%
+  summarise(peak  = min(rank),
+            weeks = n(),
+            annee = min(year(date)),
+            .groups = "drop") %>%
+  mutate(titre_n   = norm_titre(song),
+         artiste_n = norm_artiste(artist))
+
+# Hit Predictor : une ligne par titre
+sp <- sp_brut %>%
+  mutate(titre_n   = norm_titre(track),
+         artiste_n = norm_artiste(artist)) %>%
+  distinct(titre_n, artiste_n, .keep_all = TRUE)
+
+# --- 3. Appariement ----------------------------------------------------------
+bb <- bb %>%
+  mutate(apparie = paste(titre_n, artiste_n) %in% paste(sp$titre_n, sp$artiste_n),
+         periode = if_else(annee >= 2012, "après 2012", "avant 2012"),
+         top40   = if_else(peak <= 40, "Top 40", "Hors top 40"))
+
+# --- 4. Résultats ------------------------------------------------------------
+
+# 4.1 Année 2015
+bb %>%
+  filter(annee == 2015) %>%
+  summarise(n_titres = n(), taux = mean(apparie))
+
+# 4.2 Toutes les années 2000-2019
+bb %>%
+  group_by(annee) %>%
+  summarise(n_titres = n(), taux = mean(apparie)) %>%
+  print(n = Inf)
+
+# 4.3 Avant / après 2012
+bb %>%
+  group_by(periode) %>%
+  summarise(n_titres = n(), taux = mean(apparie))
+
+# 4.4 Top 40 / hors top 40, avant et après 2012
+bb %>%
+  group_by(periode, top40) %>%
+  summarise(n_titres = n(), taux = mean(apparie), .groups = "drop")
+
+# --- 5. Base des hits du top 40 appariés, pour la suite ----------------------
+hits <- bb %>%
+  filter(apparie, peak <= 40) %>%
+  left_join(sp %>% select(-track, -artist), by = c("titre_n", "artiste_n"))
+
+saveRDS(hits, "data/hits_spotify.rds")
+nrow(hits)
+```
+
