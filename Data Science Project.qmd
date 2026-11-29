@@ -479,7 +479,11 @@ base_nh <- non_hits_genius_clean %>%
 # Working on the Lyrics
 
 ```{r}
-base_complete <- bind_rows(base, base_nh) %>%
+base_hits <- base %>%
+  mutate(decennie = if_else(annee < 2010, "00s", "10s"),
+         hit      = 1L)
+
+base_complete <- bind_rows(base_hits, base_nh) %>%
   mutate(id = row_number())
 ```
 
@@ -551,13 +555,28 @@ normaliser_paroles <- function(texte) {
     # Repetition : 2x, x2, (x2), (2x)
     l <- str_remove_all(l, regex("\\(?\\b(x\\s?\\d+|\\d+\\s?x)\\b\\)?", ignore_case = TRUE))
     
+        # 9. Balises de section longues ou non refermées : on ne garde que le type
+    #    "[Verse 1: Brad Paisley, Keith Urban...]" -> "[Verse 1]"
+    #    "[Chorus 1: Little Big Town, Luke Bryan"  -> "[Chorus 1]"
+    l <- str_replace(l,
+      regex(paste0("^\\[((", mots_sections, ")[^:\\]]*)(:[^\\]]*)?\\]?$"), ignore_case = TRUE),
+      "[\\1]")
+    
      # Genius Editorial : [Click here...], crochet non fermé, très long
+        # 8. Crochets mélangés à du texte (traductions, interprètes) : on garde le texte
+    #    "[Guy:] Oh, ciao! [Oh, hello.]" -> "Oh, ciao!"
+    #    "L'acqua sul mio corpo [The water...]" -> "L'acqua sul mio corpo"
+    melange <- str_detect(l, "^\\[[^\\]]*\\]\\s*\\S") |
+               (!str_detect(l, "^\\[") & str_detect(l, "\\[[^\\]]*\\]"))
+    l[melange] <- str_squish(str_remove_all(l[melange], "\\[[^\\]]*\\]"))
+
+    # 7. Faux crochets : crochet jamais refermé, lien, ou ligne-crochet très longue
     faux_crochet <- str_detect(l, "^\\[") &
       (str_detect(l, regex("click here|https?://", ignore_case = TRUE)) |
        !str_detect(l, "\\]") |
-       nchar(l) > 60)
+       (str_detect(l, "^\\[[^\\]]*\\]$") & nchar(l) > 60))
     l[faux_crochet] <- ""
-
+    
     l <- str_squish(l)
     paste(l[l != ""], collapse = "\n")
   })
@@ -576,6 +595,8 @@ base_complete <- base_complete %>%
 
 
 ```{r}
+
+# Look at the residuals to spot new anomalies and update the function
 residus <- base_complete %>%
   select(id, paroles_propres) %>%
   mutate(ligne = str_split(paroles_propres, "\n")) %>%
@@ -610,3 +631,166 @@ mean(str_detect(toutes_lignes$ligne,
                       ignore_case = TRUE)))
 ```
 « Après nettoyage, 1,6 % des lignes restent entre parenthèses, essentiellement des chœurs conservés volontairement, et seulement 0,01 % correspondent à des marqueurs de section non reconnus. »
+
+```{r}
+
+# Look at the average and maximum loss to spot anormalities and update the function
+
+base_complete %>%
+   mutate(perte = 1 - nchar(paroles_propres) / nchar(paroles)) %>%
+    summarise(perte_moyenne = mean(perte),
+               perte_max     = max(perte))
+```
+One song lost 31% of its lyrics, we look for the song that lost the most and compare its old version with the new one. We observe that teh rule on editorial text is to restrictive because it suppress any line that start with a [] and has more than 60 caracters even if those are lyrics. So we update the function
+After the update, the maximum loss seems to have increased a little to 35%. However, we added a rule that also suppressed the traductions within the lyrics. A new comaprison show that the suppression of the traductions account for a large part of the loss, but also shows that some Verses tags also include the artists and are seen by the function as editorial text. We update the fonction to reduce the tags' size.
+
+```{r}
+
+# Look at the average and maximum loss of lyrics especially
+
+ base_complete %>%
+    mutate(texte_avant = str_remove_all(paroles, "\\[[^\\]]*\\]"),
+            texte_apres = str_remove_all(paroles_propres, "\\[[^\\]]*\\]"),
+           perte_texte = 1 - nchar(texte_apres) / nchar(texte_avant)) %>%
+    summarise(perte_texte_moyenne = mean(perte_texte),
+             perte_texte_max     = max(perte_texte))
+```
+The cleaning only suppress 0,37% of the lyrics, beyong tags, which is relatively low. The maximum lyric loss is if 12.9% on one track, maybe due to a talked introduction.
+
+# Tag Inventory
+
+```{r}
+nombres <- "\\b(one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|\\d+(st|nd|rd|th)?)\\b"
+
+balises <- base_complete %>%
+  select(id, hit, paroles_propres) %>%
+  mutate(balise = str_extract_all(paroles_propres, "(?m)^\\[[^\\]]*\\]$")) %>%
+  select(-paroles_propres) %>%
+  unnest(balise) %>%
+  mutate(balise = balise %>%
+           str_to_lower() %>%
+           str_remove_all("\\[|\\]") %>%
+           str_remove(":.*$") %>%                 # [Chorus: Drake]
+           str_remove("\\s[-–]\\s.*$") %>%        # [Verse 1 - Drake]
+           str_remove_all("\\(.*?\\)") %>%        # [Chorus (Rihanna)]
+           str_remove_all(regex(nombres, ignore_case = TRUE)) %>%
+           str_squish())
+
+# L'inventaire : combien de fois chaque balise apparaît
+inventaire <- count(balises, balise, sort = TRUE)
+print(inventaire, n = 40)
+
+# Combien de balises différentes au total
+nrow(inventaire)
+```
+```{r}
+
+# Many types of interlude, chorus... -> extract only the type of tag and distinct them from inteepret tag thanks to our section words list
+
+type_section <- function(x) {
+  x <- str_to_lower(x)
+  case_when(
+    str_detect(x, "pre[- ]?(chorus|hook)")                ~ "pre-chorus",
+    str_detect(x, "post[- ]?(chorus|hook)")               ~ "post-chorus",
+    str_detect(x, "chorus|hook|refrain")                  ~ "chorus",
+    str_detect(x, "verse")                                ~ "verse",
+    str_detect(x, "intro|prologue")                       ~ "intro",
+    str_detect(x, "outro|epilogue|coda")                  ~ "outro",
+    str_detect(x, "bridge")                               ~ "bridge",
+    str_detect(x, "interlude|break|instrumental|drop|solo|skit") ~ "interlude",
+    TRUE                                                  ~ "performer/other"
+  )
+}
+
+balises <- balises %>%
+  mutate(type = type_section(balise))
+
+# Le résultat principal : combien de balises de chaque type
+count(balises, type, sort = TRUE)
+
+# Vérification : ce qui reste non classé
+balises %>%
+  filter(type == "performer/other") %>%
+  count(balise, sort = TRUE) %>%
+  print(n = 40)
+```
+
+```{r}
+
+# Each lign is assigned to the tag above it -> remove interpret tags
+lignes <- base_complete %>%
+  select(id, paroles_propres) %>%
+  mutate(ligne = str_split(paroles_propres, "\n")) %>%
+  select(-paroles_propres) %>%
+  unnest(ligne) %>%
+  mutate(est_balise  = str_detect(ligne, "^\\[[^\\]]*\\]$"),
+         type_balise = if_else(est_balise, type_section(ligne), NA_character_)) %>%
+ 
+  filter(!(est_balise & type_balise == "performer/other")) %>%
+  group_by(id) %>%
+  mutate(num_section = cumsum(est_balise),
+         section     = type_balise) %>%
+  fill(section) %>%
+  ungroup() %>%
+  mutate(section = replace_na(section, "none")) %>%   
+  filter(!est_balise)
+```
+
+Limit : : If an interpret tag meant in reality the beggining of a new verse  (for instance [Drake] instead of [Verse 2: Drake]), the verse is merged with the previous section. But in reality this is rare since Genius recommend to use section tags. However it is a choice of method. 
+
+
+```{r}
+
+# Compute some indicators on song (nb of section, nb of lines before chorus, share of the song before and after the chorus... ) and add them to the base complete data set
+
+structure <- lignes %>%
+  group_by(id) %>%
+  summarise(
+    n_lignes             = n(),
+    n_sections           = max(num_section),
+    a_sections_typees    = max(num_section) > 0,
+    n_refrains           = n_distinct(num_section[section == "chorus"]),
+    a_intro              = any(section == "intro"),
+    rang_premier_refrain = num_section[which(section == "chorus")[1]],
+    lignes_avant_refrain = which(section == "chorus")[1] - 1,
+    part_refrain         = mean(section == "chorus"),
+    .groups = "drop"
+  ) %>%
+  mutate(part_avant_refrain = lignes_avant_refrain / n_lignes)
+
+base_complete <- base_complete %>%
+  select(-any_of(names(structure)[-1])) %>%   #*
+  left_join(structure, by = "id")
+```
+
+```{r}
+base_complete %>%
+  mutate(refrain_repere = !is.na(rang_premier_refrain)) %>%
+  group_by(hit, decennie) %>%
+  summarise(n            = n(),
+            part_typees  = mean(a_sections_typees, na.rm = TRUE),
+            part_refrain = mean(refrain_repere),
+            .groups = "drop")
+```
+The coverage is excellent for the hits. Between 95% and 98% of the sections have been identified and between 93% and 96% for the choruses. Genius variables are reliable to study the evolution of hits' structure.
+However this coverage is not as good for the non hits tracks with a coverage of at most 59% for the sections, and only 38% for the choruses of tracks of the first decade. To compare hits and non hits evolution, we will rather rely on Hits Predictor variables.
+
+```{r}
+validation <- base_complete %>%
+  filter(!is.na(part_avant_refrain), chorus_hit > 0) %>%
+  mutate(part_chorus_hit = chorus_hit / (duree_min * 60))
+
+cor(validation$part_avant_refrain, validation$part_chorus_hit, method = "spearman")
+
+ggplot(validation, aes(part_chorus_hit, part_avant_refrain)) +
+  geom_point(alpha = 0.2) +
+  geom_smooth(method = "lm") +
+  labs(x = "Chorus start (Hit Predictor, share of duration)",
+       y = "Lyrics before first chorus (Genius, share of lines)")
+```
+As we can see, it seems like both measures are not correlated. The correlation is close to 0 (0.02095184) and the line is almost flat. 
+This is mainly due to the fact that both measures doesn't count the same thing : Genius counts the number of lines befire the chorus so ignore instrumental introduction while chorus_hit measures the time in seconds.
+How to find the most reliable one :
+- manual verif on a sample -> note the real moment the chorus starts 
+- Look if the variable varies with the genre -> rap lusic often start with a hook
+- add another set -> Harmonix Set on Github with manually anotated time strcutures -> could compare both references for songs in common
