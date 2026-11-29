@@ -183,3 +183,93 @@ hits %>%
 g_flou %>% select(song, title, artist, sim) %>% arrange(sim) %>% print(n = 20)
 ```
 
+```{r}
+hits_genius <- hits_genius %>%
+  mutate(annee_genius = as.integer(year),
+         ecart_annee  = annee_genius - annee,   # sortie Genius - entrée Billboard
+         n_car        = nchar(lyrics))
+
+# 1. Écart entre l'année Genius et l'année d'entrée dans le Billboard
+count(hits_genius, ecart_annee, sort = TRUE) %>% print(n = 20)
+
+# 2. Paroles vides ou très courtes
+hits_genius %>%
+  summarise(manquantes = sum(is.na(lyrics)),
+            courtes    = sum(n_car < 200, na.rm = TRUE))
+
+# 3. Échantillon à vérifier à la main
+set.seed(123)
+hits_genius %>%
+  slice_sample(n = 30) %>%
+  select(song, title, artist, annee, annee_genius) %>%
+  print(n = 30)
+
+# 4. Indicateurs de qualité
+hits_genius <- hits_genius %>%
+  mutate(paroles_ok = !is.na(lyrics) & n_car >= 200,
+         annee_ok   = between(ecart_annee, -3, 1))
+
+count(hits_genius, paroles_ok, annee_ok)
+```
+```{r}
+suspects <- hits_genius %>%
+  filter(!annee_ok) %>%
+  select(song, title, artist, annee, annee_genius, ecart_annee) %>%
+  arrange(ecart_annee) 
+  
+```
+
+```{r}
+a_exclure <- suspects %>%
+  slice(c(2, 3, 7, 12, 13, 14, 15, 17, 18, 20, 22, 25, 27, 29, 30, 31, 34, 37, 38)) %>%
+  select(song, artist)
+
+hits_genius_clean <- hits_genius %>%
+  filter(paroles_ok) %>%
+  anti_join(a_exclure, by = c("song", "artist"))
+
+nrow(hits_genius_clean)
+```
+```{r}
+base <- hits %>%
+  inner_join(hits_genius_clean %>%
+               select(song, artist, title, annee_genius, views, tag, lyrics),
+             by = c("song", "artist")) %>%
+  transmute(
+    # Identification
+    id           = row_number(),
+    titre        = song,
+    artiste      = artist,
+    titre_genius = title,
+    uri,
+
+    # Billboard : succès et période
+    annee,
+    apres_2012   = as.integer(annee >= 2012),
+    periode      = if_else(annee >= 2012, "après 2012", "avant 2012"),
+    position_max = peak,
+    semaines     = weeks,
+    featuring    = str_detect(str_to_lower(artist),
+                              "featuring|feat\\.| ft\\.| & | x | with "),
+
+    # Hit Predictor : structure
+    duree_min = duration_ms / 60000,
+    chorus_hit,
+    sections,
+    tempo,
+    time_signature,
+    key,
+    mode,
+
+    # Hit Predictor : son
+    danceability, energy, loudness, speechiness,
+    acousticness, instrumentalness, liveness, valence,
+
+    # Genius
+    genre        = tag,
+    annee_genius,
+    vues_genius  = views,
+    paroles      = lyrics
+  )
+```
+
