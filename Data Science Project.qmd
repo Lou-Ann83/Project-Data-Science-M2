@@ -4,18 +4,25 @@ author: "Lou-Ann Toujas-Tort"
 format: html
 editor: visual
 ---
+```{r}
+library(knitr)
+library(scales)
+library(ggplot2)
+```
+
+# Part 1 : Normalization and Matching
 
 ```{r}
 library(tidyverse)
 library(stringi)
 
-# --- 1. Chargement -----------------------------------------------------------
+# Loading files
 billboard <- read_csv("data/charts.csv")
 
 sp_brut <- list.files("data", pattern = "dataset-of", full.names = TRUE) %>%
-  map_dfr(read_csv)
+  map_dfr(read_csv) # Load a list of files whose names start by dataset-of and pile them                        in one file
 
-# --- 2. Normalisation des titres et des artistes -----------------------------
+# Titles and Artists Normalization
 norm_titre <- function(x) {
   x %>%
     stri_trans_general("Latin-ASCII") %>%
@@ -36,7 +43,10 @@ norm_artiste <- function(x) {
     str_squish()
 }
 
-# Billboard : une ligne par titre classé entre 2000 et 2019
+# Standard version of the titles and artists' name -> no ponctuation, spaces, capital letters + only main artist 
+
+# Billboard : one line for each tarck from 2000 to 2019
+
 bb <- billboard %>%
   filter(year(date) >= 2000, year(date) <= 2019) %>%
   group_by(song, artist) %>%
@@ -47,42 +57,63 @@ bb <- billboard %>%
   mutate(titre_n   = norm_titre(song),
          artiste_n = norm_artiste(artist))
 
-# Hit Predictor : une ligne par titre
+# Each track can appear multiple time (one time per week it is ranked) -> sumarize in one line (rank, week, year...) + add normalized title and artist + keep only tracks within the period
+
+# Hit Predictor 
 sp <- sp_brut %>%
   mutate(titre_n   = norm_titre(track),
          artiste_n = norm_artiste(artist)) %>%
   distinct(titre_n, artiste_n, .keep_all = TRUE)
 
-# --- 3. Appariement ----------------------------------------------------------
+# Same thing as for the Billboard dataset (a track can appear in mulitple decade) -> however the attributes stay the same so no need to summarize but only supress the duplicates and keep the variables of the first line
+
+# Matching
+
 bb <- bb %>%
   mutate(apparie = paste(titre_n, artiste_n) %in% paste(sp$titre_n, sp$artiste_n),
          periode = if_else(annee >= 2012, "après 2012", "avant 2012"),
          top40   = if_else(peak <= 40, "Top 40", "Hors top 40"))
 
-# --- 4. Résultats ------------------------------------------------------------
+# Exact matching -> paste normalized artists and titles in the Billboard as key and look for them into the Hit Predictor (also normalized) -> True if match is found, FALSE elsewise + add twi variables for further examination
 
-# 4.1 Année 2015
+# Matching Results 
+
+# 4.1 For 2015
 bb %>%
   filter(annee == 2015) %>%
-  summarise(n_titres = n(), taux = mean(apparie))
+  summarise(n_titres = n(), n_matching = sum (apparie), taux = percent(mean(apparie))) %>%
+  kable(col.names = c("Total Number of tracks", "Number of Matched Tracks",  "Matching Rate"), 
+  caption = "Billboard Hot 100 - Spotify Hit Predictor Matching for 2015")
 
-# 4.2 Toutes les années 2000-2019
+
+# 4.2 From 2000 to 2019
 bb %>%
   group_by(annee) %>%
-  summarise(n_titres = n(), taux = mean(apparie)) %>%
-  print(n = Inf)
+  summarise(n_titres = n(), n_matching = sum(apparie), taux = percent(mean(apparie))) %>%
+    kable(col.names = c("Year", "Total Number of tracks", "Number of Matched Tracks",  "Matching Rate"), 
+  caption = "Billboard Hot 100 - Spotify Hit Predictor Matching from 2000 to 2019")
+
+# Observe lower rate after 2012 -> examine further
 
 # 4.3 Avant / après 2012
 bb %>%
   group_by(periode) %>%
-  summarise(n_titres = n(), taux = mean(apparie))
+  summarise(n_titres = n(), n_matching = sum(apparie), taux = percent(mean(apparie))) %>%
+  kable(col.names = c("Period", "Total Number of tracks", "Number of Matched Tracks",  "Matching Rate"), 
+  caption = "Billboard Hot 100 - Spotify Hit Predictor Matching before and after 2012")
 
-# 4.4 Top 40 / hors top 40, avant et après 2012
+# Observe a gap in the matching rate before / after 2012 -> confirm the intuition but why ?
+
+# 4.4 Cross Tap : In/Out Top 40, Before/After 2012
 bb %>%
   group_by(periode, top40) %>%
-  summarise(n_titres = n(), taux = mean(apparie), .groups = "drop")
+  summarise(n_titres = n(), n_matching = sum(apparie), taux = percent(mean(apparie)), .groups = "drop") %>%
+  mutate(periode = factor(periode, levels = c("avant 2012", "après 2012")),
+         top40   = factor(top40, levels = c("Top 40", "Hors top 40"))) %>% 
+  ggplot(aes(x= top40, y = taux, fill = periode))+
+  geom_col(position = position_dodge(width = 0.8), width = 0.7)
 
-# --- 5. Base des hits du top 40 appariés, pour la suite ----------------------
+# Construct a base for Top 40 hits
 hits <- bb %>%
   filter(apparie, peak <= 40) %>%
   left_join(sp %>% select(-track, -artist), by = c("titre_n", "artiste_n"))
@@ -90,6 +121,8 @@ hits <- bb %>%
 saveRDS(hits, "data/hits_spotify.rds")
 nrow(hits)
 ```
+# Genius Lyrics Data Set
+
 ```{r}
 genius_apercu <- read_csv("data/song_lyrics.csv", n_max = 100000)
 
@@ -98,19 +131,23 @@ count(genius_apercu, language, sort = TRUE)
 count(genius_apercu, tag, sort = TRUE)
 summary(genius_apercu$year)
 
-# Paroles vides ou très courtes
+# NA lyrics -> 0
 genius_apercu %>%
   mutate(n_car = nchar(lyrics)) %>%
-  summarise(vides = sum(is.na(lyrics) | n_car < 50))
+  summarise(vides = sum(is.na(lyrics) | n_car < 50)) 
 
-# Présence de balises de structure
-mean(str_detect(genius_apercu$lyrics, "\\[(Chorus|Verse|Hook|Intro)"), na.rm = TRUE)
+# Look for tags
+tags = mean(str_detect(genius_apercu$lyrics, "\\[(Chorus|Verse|Hook|Intro)"), na.rm = TRUE)
+
+
 ```
 
 ```{r}
 #| eval: false
 
-cles_artistes <- unique(hits$artiste_n)
+# Read the whole Data Set by blocs beacause to big 
+
+cles_artistes <- unique(hits$artiste_n) # List of Hits artists from previous base
 
 garder <- function(df, pos) {
   df %>%
@@ -118,7 +155,9 @@ garder <- function(df, pos) {
     mutate(artiste_n = norm_artiste(artist)) %>%
     filter(artiste_n %in% cles_artistes) %>%
     select(title, artist, artiste_n, year, views, tag, lyrics)
-}
+} 
+
+# Fct that only keeps the titles from the artists of the key list (that are in the base but all there songs not just the specific song from the base)
 
 genius <- read_csv_chunked(
   "data/song_lyrics.csv",
@@ -129,30 +168,39 @@ genius <- read_csv_chunked(
                     views    = col_double())
 )
 
+# Read the files by blocs and apply garder to not keep everything in memory
+
 saveRDS(genius, "data/genius_artistes_hits.rds")
 nrow(genius)
 ```
 
 ```{r}
+
+# Avoid re-running the previous chunk on rendering (too long)
+
 genius <- readRDS("data/genius_artistes_hits.rds")
 nrow(genius)
 ```
+
 ```{r}
 library(stringdist)
 
-# Une version par titre : la plus consultée
+# One version by track -> one track can have multiple genius page so keep only the most viewed
+
 genius_u <- genius %>%
   mutate(titre_n = norm_titre(title)) %>%
   arrange(desc(views)) %>%
   distinct(titre_n, artiste_n, .keep_all = TRUE)
 
-# Appariement exact
+# Exact matching between genius and hit (Billboard and Spotify matching)
+
 g_exact <- hits %>%
   select(song, artist, annee, peak, titre_n, artiste_n) %>%
   inner_join(genius_u %>% select(titre_n, artiste_n, title, year, views, tag, lyrics),
              by = c("titre_n", "artiste_n"))
 
-# Appariement approximatif sur les hits restants
+# Approximative Matching on remaining tracks -> isolate non found tracks (anti_join) and compare them to all the titles of the artists in the genius data set + keep best comparison with all the titles
+
 g_flou <- hits %>%
   select(song, artist, annee, peak, titre_n, artiste_n) %>%
   anti_join(g_exact, by = c("song", "artist")) %>%
@@ -169,10 +217,10 @@ g_flou <- hits %>%
 hits_genius <- bind_rows(g_exact, g_flou)
 saveRDS(hits_genius, "data/hits_genius.rds")
 
-# Taux d'appariement global
+# Global matching rate 
 nrow(hits_genius) / nrow(hits)
 
-# Taux avant / après 2012
+# Matching Rate Before/ After 2012 -> lake sure we have an even rate for both period
 hits %>%
   mutate(apparie = paste(song, artist) %in% paste(hits_genius$song, hits_genius$artist),
          periode = if_else(annee >= 2012, "après 2012", "avant 2012")) %>%
@@ -184,34 +232,40 @@ g_flou %>% select(song, title, artist, sim) %>% arrange(sim) %>% print(n = 20)
 ```
 
 ```{r}
+
+# Look at the quality of the data set 
 hits_genius <- hits_genius %>%
   mutate(annee_genius = as.integer(year),
-         ecart_annee  = annee_genius - annee,   # sortie Genius - entrée Billboard
+         ecart_annee  = annee_genius - annee,  
          n_car        = nchar(lyrics))
 
-# 1. Écart entre l'année Genius et l'année d'entrée dans le Billboard
+# Gap between the Genius year and the Billboard year -> genius year is indicated by users so could be false -> usually a song is launched when it enters the Billboard or a few moments before so the gap for most tracks should be 0 or -1 -> this gap allows to identify suspicious match
 count(hits_genius, ecart_annee, sort = TRUE) %>% print(n = 20)
 
-# 2. Paroles vides ou très courtes
+# Missing or too low lyrics
 hits_genius %>%
   summarise(manquantes = sum(is.na(lyrics)),
             courtes    = sum(n_car < 200, na.rm = TRUE))
 
-# 3. Échantillon à vérifier à la main
+# Sample to chekc manually -> shows the approximatove match
 set.seed(123)
 hits_genius %>%
   slice_sample(n = 30) %>%
   select(song, title, artist, annee, annee_genius) %>%
   print(n = 30)
 
-# 4. Indicateurs de qualité
+# Quality indicator -> check if lyrics are long enough and if the gap is not too big (between -3 and 1, set arbitrarily)
 hits_genius <- hits_genius %>%
   mutate(paroles_ok = !is.na(lyrics) & n_car >= 200,
          annee_ok   = between(ecart_annee, -3, 1))
 
 count(hits_genius, paroles_ok, annee_ok)
 ```
+
 ```{r}
+
+# Exclude uncoherent match -> suspects lists all the tracks with uncoherent gap
+
 suspects <- hits_genius %>%
   filter(!annee_ok) %>%
   select(song, title, artist, annee, annee_genius, ecart_annee) %>%
@@ -220,6 +274,8 @@ suspects <- hits_genius %>%
 ```
 
 ```{r}
+
+# After manual examination -> selected tracks that are badly matched and remove them from the genius matched data set
 a_exclure <- suspects %>%
   slice(c(2, 3, 7, 12, 13, 14, 15, 17, 18, 20, 22, 25, 27, 29, 30, 31, 34, 37, 38)) %>%
   select(song, artist)
@@ -230,20 +286,25 @@ hits_genius_clean <- hits_genius %>%
 
 nrow(hits_genius_clean)
 ```
+
+# Base construction
+
 ```{r}
+
+# Construct a hit base by joining matched genius hits to Billboard + Spotify hits
 base <- hits %>%
   inner_join(hits_genius_clean %>%
                select(song, artist, title, annee_genius, views, tag, lyrics),
              by = c("song", "artist")) %>%
   transmute(
-    # Identification
+    # Identification -> id, title, artist, genius title if a little bit diff...
     id           = row_number(),
     titre        = song,
     artiste      = artist,
     titre_genius = title,
     uri,
 
-    # Billboard : succès et période
+    # Billboard -> period, rank, position..
     annee,
     apres_2012   = as.integer(annee >= 2012),
     periode      = if_else(annee >= 2012, "après 2012", "avant 2012"),
@@ -252,7 +313,7 @@ base <- hits %>%
     featuring    = str_detect(str_to_lower(artist),
                               "featuring|feat\\.| ft\\.| & | x | with "),
 
-    # Hit Predictor : structure
+    # Hit Predictor -> structure
     duree_min = duration_ms / 60000,
     chorus_hit,
     sections,
@@ -261,11 +322,11 @@ base <- hits %>%
     key,
     mode,
 
-    # Hit Predictor : son
+    
     danceability, energy, loudness, speechiness,
     acousticness, instrumentalness, liveness, valence,
 
-    # Genius
+    # Genius -> genre, lyrics
     genre        = tag,
     annee_genius,
     vues_genius  = views,
@@ -273,3 +334,279 @@ base <- hits %>%
   )
 ```
 
+# Control Base construction
+
+```{r}
+# Construct a base for controlling -> if we identify a change in hits structure after 2012 alos have to check if this is proper to hits by controlling for non hit -> split general tendency to a change in hit structure
+
+# List of all the tracks ranked in the Billboard -> bc base our non hits criterion from the target = 0 of teh Hit Predictor but do not observe the criteria so remove from our non hit base all the tracks that appears in this list
+
+bb_tous <- billboard %>%
+  distinct(song, artist) %>%
+  mutate(cle = paste(norm_titre(song), norm_artiste(artist)))
+
+# Tracks that are not considered as hits by Spotify Hits Predictor -> target = 0
+
+non_hits <- list.files("data", pattern = "dataset-of-(00s|10s)", full.names = TRUE) %>%
+  map_dfr(~ read_csv(.x) %>%
+            mutate(decennie = str_extract(basename(.x), "00s|10s"))) %>%
+  filter(target == 0) %>%
+  mutate(titre_n   = norm_titre(track),
+         artiste_n = norm_artiste(artist)) %>%
+  distinct(titre_n, artiste_n, .keep_all = TRUE) %>%
+  filter(!paste(titre_n, artiste_n) %in% bb_tous$cle)
+
+nrow(non_hits)
+count(non_hits, decennie)
+
+```
+
+```{r}
+#| eval: false
+
+# Same idea tha for the hit base -> read Genius csv but only for artists that are not in the hit list + only keep the most viewed + exact/appro matching + qlt check -> keep only the tracks that pass the lyrics and gap years test (do not check manually bc it is the control base) the most important is to have a constant rate between the decades 
+
+cles_artistes_nh <- unique(non_hits$artiste_n)
+
+garder_nh <- function(df, pos) {
+  df %>%
+    filter(language == "en", year >= 1998, year <= 2020) %>%
+    mutate(artiste_n = norm_artiste(artist)) %>%
+    filter(artiste_n %in% cles_artistes_nh) %>%
+    select(title, artist, artiste_n, year, views, tag, lyrics)
+}
+
+genius_nh <- read_csv_chunked(
+  "data/song_lyrics.csv",
+  callback   = DataFrameCallback$new(garder_nh),
+  chunk_size = 200000,
+  col_types  = cols(.default = col_character(),
+                    year     = col_integer(),
+                    views    = col_double())
+)
+
+saveRDS(genius_nh, "data/genius_artistes_non_hits.rds")
+```
+
+```{r}
+genius_nh <- readRDS("data/genius_artistes_non_hits.rds")
+nrow(genius_nh)
+```
+
+```{r}
+genius_nh_u <- genius_nh %>%
+  mutate(titre_n = norm_titre(title)) %>%
+  arrange(desc(views)) %>%
+  distinct(titre_n, artiste_n, .keep_all = TRUE)
+
+# Exact Matching
+nh_exact <- non_hits %>%
+  inner_join(genius_nh_u %>% select(titre_n, artiste_n, title, year, views, tag, lyrics),
+             by = c("titre_n", "artiste_n"))
+
+# Approximative Matching
+nh_flou <- non_hits %>%
+  anti_join(nh_exact, by = c("titre_n", "artiste_n")) %>%
+  inner_join(genius_nh_u %>% select(titre_n, artiste_n, title, year, views, tag, lyrics),
+             by = "artiste_n", suffix = c("", "_g"),
+             relationship = "many-to-many") %>%
+  mutate(sim = stringsim(titre_n, titre_n_g, method = "jw")) %>%
+  filter(sim >= 0.9) %>%
+  group_by(titre_n, artiste_n) %>%
+  slice_max(sim, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  select(-titre_n_g, -sim)
+
+non_hits_genius <- bind_rows(nh_exact, nh_flou)
+
+# Matching rate per year
+non_hits %>%
+  mutate(apparie = paste(titre_n, artiste_n) %in%
+           paste(non_hits_genius$titre_n, non_hits_genius$artiste_n)) %>%
+  group_by(decennie) %>%
+  summarise(n = n(), taux = mean(apparie))
+```
+
+```{r}
+non_hits_genius <- non_hits_genius %>%
+  mutate(annee_genius = as.integer(year),
+         n_car        = nchar(lyrics),
+         paroles_ok   = !is.na(lyrics) & n_car >= 200,
+         annee_ok     = case_when(
+           decennie == "00s" ~ between(annee_genius, 1999, 2010),
+           decennie == "10s" ~ between(annee_genius, 2009, 2020)
+         ))
+
+count(non_hits_genius, paroles_ok, annee_ok)
+
+non_hits_genius_clean <- non_hits_genius %>%
+  filter(paroles_ok, annee_ok)
+
+nrow(non_hits_genius_clean)
+```
+
+
+```{r}
+
+# Contruct the base -> same logic as for the hit bse but : year comes from genius bc not ranked in billboard + position is NA
+
+base_nh <- non_hits_genius_clean %>%
+  transmute(
+    titre        = track,
+    artiste      = artist,
+    titre_genius = title,
+    uri,
+    annee        = annee_genius,              # année de sortie, issue de Genius
+    decennie,
+    apres_2012   = as.integer(annee >= 2012),
+    periode      = if_else(annee >= 2012, "après 2012", "avant 2012"),
+    position_max = NA_real_,
+    semaines     = 0L,
+    featuring    = str_detect(str_to_lower(artist),
+                              "featuring|feat\\.| ft\\.| & | x | with "),
+    duree_min    = duration_ms / 60000,
+    chorus_hit, sections, tempo, time_signature, key, mode,
+    danceability, energy, loudness, speechiness,
+    acousticness, instrumentalness, liveness, valence,
+    genre        = tag,
+    annee_genius,
+    vues_genius  = views,
+    paroles      = lyrics,
+    hit          = 0L
+  )
+```
+
+# Working on the Lyrics
+
+```{r}
+base_complete <- bind_rows(base, base_nh) %>%
+  mutate(id = row_number())
+```
+
+# Cleaning the text
+
+```{r}
+lignes_frequentes <- base_complete %>%
+  select(id, paroles) %>%
+  mutate(ligne = str_split(paroles, "\n")) %>%
+  select(-paroles) %>%
+  unnest(ligne) %>%
+  mutate(ligne = str_squish(ligne)) %>%
+  filter(ligne != "", !str_detect(ligne, "^\\[")) %>%
+  distinct(id, ligne) %>%                 # une fois par chanson
+  count(ligne, sort = TRUE)
+
+print(lignes_frequentes, n = 40)
+
+# Regarder aussi le début et la fin de quelques paroles
+cat(str_sub(base_complete$paroles[10], 1, 300))
+cat(str_sub(base_complete$paroles[10], -300))
+```
+
+chirus -> (), :, maj..
+(Gabriel:) Solo: FPK (Elucid)
+(Verse 2) (Verse 1)	Epilogue:		
+(spoken)				
+(sung)
+([?])
+2x
+(Solo)			
+(Solo: Henjo Richter)
+(guitar solo)				
+...
+
+```{r}
+
+# Normalization fct
+
+mots_sections <- paste(
+  "intro|verse|pre[- ]?chorus|post[- ]?chorus|chorus|hook|refrain|bridge|outro",
+  "interlude|solo|break|instrumental|drop|epilogue|prologue|coda|skit",
+  sep = "|")
+
+normaliser_paroles <- function(texte) {
+  map_chr(str_split(texte, "\n"), function(l) {
+    l <- str_squish(l)
+
+    # Replace tag in parenthesis by normalized format : (Verse 2) -> [Verse 2]
+    l <- str_replace(l,
+      regex(paste0("^\\(((", mots_sections, ")[^)]{0,40})\\)$"), ignore_case = TRUE),
+      "[\\1]")
+
+    # Same for tag with two dots : Epilogue : -> [Epilogue]
+    l <- str_replace(l,
+      regex(paste0("^((", mots_sections, ")[^:]{0,20}):\\s*(.{0,30})$"), ignore_case = TRUE),
+      "[\\1: \\3]")
+
+    # Interpret : (Gabriel:) -> suppressed
+    l[str_detect(l, "^\\([^)]{1,30}:\\)$")] <- ""
+
+    # Audio explanations : (spoken), (sung), (whispered)...
+    l <- str_remove_all(l, regex("\\((spoken|sung|whispered|laughing|talking|singing)\\)",
+                                 ignore_case = TRUE))
+
+    # Uncertainty : [?]
+    l <- str_remove_all(l, "\\[\\?\\]|\\(\\?\\w*\\)")
+
+    # Repetition : 2x, x2, (x2), (2x)
+    l <- str_remove_all(l, regex("\\(?\\b(x\\s?\\d+|\\d+\\s?x)\\b\\)?", ignore_case = TRUE))
+    
+     # Genius Editorial : [Click here...], crochet non fermé, très long
+    faux_crochet <- str_detect(l, "^\\[") &
+      (str_detect(l, regex("click here|https?://", ignore_case = TRUE)) |
+       !str_detect(l, "\\]") |
+       nchar(l) > 60)
+    l[faux_crochet] <- ""
+
+    l <- str_squish(l)
+    paste(l[l != ""], collapse = "\n")
+  })
+}
+```
+
+```{r}
+
+# Apply normalization to lyrics and keep old version for comparision
+
+base_complete <- base_complete %>%
+  mutate(a_repetitions   = str_detect(paroles, regex("\\b(x\\s?\\d+|\\d+\\s?x)\\b", ignore_case = TRUE)),
+         paroles_propres = normaliser_paroles(paroles))
+
+```
+
+
+```{r}
+residus <- base_complete %>%
+  select(id, paroles_propres) %>%
+  mutate(ligne = str_split(paroles_propres, "\n")) %>%
+  select(-paroles_propres) %>%
+  unnest(ligne) %>%
+  filter(str_detect(ligne, "^\\(.*\\)$") |
+         (str_detect(ligne, ":$") & nchar(ligne) < 30)) %>%
+  distinct(id, ligne) %>%
+  count(ligne, sort = TRUE)
+
+print(residus, n = 40)
+```
+
+Editorial text -> click here.../ links	
+(?)
+(?X) -> update fct 
+
+```{r}
+toutes_lignes <- base_complete %>%
+  select(id, paroles_propres) %>%
+  mutate(ligne = str_split(paroles_propres, "\n")) %>%
+  select(-paroles_propres) %>%
+  unnest(ligne)
+
+# Look like a tag -> also can be lyrics 
+mean(str_detect(toutes_lignes$ligne, "^\\(.*\\)$") |
+     (str_detect(toutes_lignes$ligne, ":$") & nchar(toutes_lignes$ligne) < 30))
+
+# Real unrecognized tags
+mean(str_detect(toutes_lignes$ligne,
+                regex(paste0("^\\(.*(", mots_sections, ").*\\)$|^(", mots_sections, ").{0,20}:$"),
+                      ignore_case = TRUE)))
+```
+« Après nettoyage, 1,6 % des lignes restent entre parenthèses, essentiellement des chœurs conservés volontairement, et seulement 0,01 % correspondent à des marqueurs de section non reconnus. »
