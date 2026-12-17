@@ -4,18 +4,25 @@ author: "Lou-Ann Toujas-Tort"
 format: html
 editor: visual
 ---
+
 ```{r}
 library(knitr)
 library(scales)
 library(ggplot2)
-```
-
-# Part 1 : Normalization and Matching
-
-```{r}
 library(tidyverse)
 library(stringi)
+library(stringdist)
+library(tidytext)
+library(topicmodels)
+library(reshape2)
 
+```
+
+# Data Cleaning and Structuring
+
+## Normalization and Mantching between Billboard and Hit Predictor
+
+```{r}
 # Loading files
 billboard <- read_csv("data/charts.csv")
 
@@ -57,7 +64,7 @@ bb <- billboard %>%
   mutate(titre_n   = norm_titre(song),
          artiste_n = norm_artiste(artist))
 
-# Each track can appear multiple time (one time per week it is ranked) -> sumarize in one line (rank, week, year...) + add normalized title and artist + keep only tracks within the period
+# Each track can appear multiple time (one time per week it is ranked) -> summarize in one line (rank, week, year...) + add normalized title and artist + keep only tracks within the period
 
 # Hit Predictor 
 sp <- sp_brut %>%
@@ -65,7 +72,7 @@ sp <- sp_brut %>%
          artiste_n = norm_artiste(artist)) %>%
   distinct(titre_n, artiste_n, .keep_all = TRUE)
 
-# Same thing as for the Billboard dataset (a track can appear in mulitple decade) -> however the attributes stay the same so no need to summarize but only supress the duplicates and keep the variables of the first line
+# Same thing as for the Billboard dataset (a track can appear in multiple decade) -> however the attributes stay the same so no need to summarize but only suppress the duplicates and keep the variables of the first line
 
 # Matching
 
@@ -74,7 +81,7 @@ bb <- bb %>%
          periode = if_else(annee >= 2012, "après 2012", "avant 2012"),
          top40   = if_else(peak <= 40, "Top 40", "Hors top 40"))
 
-# Exact matching -> paste normalized artists and titles in the Billboard as key and look for them into the Hit Predictor (also normalized) -> True if match is found, FALSE elsewise + add twi variables for further examination
+# Exact matching -> paste normalized artists and titles in the Billboard as key and look for them into the Hit Predictor (also normalized) -> True if match is found, FALSE elsewise + add two variables for further examination
 
 # Matching Results 
 
@@ -104,7 +111,7 @@ bb %>%
 
 # Observe a gap in the matching rate before / after 2012 -> confirm the intuition but why ?
 
-# 4.4 Cross Tap : In/Out Top 40, Before/After 2012
+# 4.4 Cross Tab : In/Out Top 40, Before/After 2012
 bb %>%
   group_by(periode, top40) %>%
   summarise(n_titres = n(), n_matching = sum(apparie), taux = percent(mean(apparie)), .groups = "drop") %>%
@@ -121,7 +128,8 @@ hits <- bb %>%
 saveRDS(hits, "data/hits_spotify.rds")
 nrow(hits)
 ```
-# Genius Lyrics Data Set
+
+## Genius Lyrics Data Set : Normalization and Matching
 
 ```{r}
 genius_apercu <- read_csv("data/song_lyrics.csv", n_max = 100000)
@@ -183,7 +191,6 @@ nrow(genius)
 ```
 
 ```{r}
-library(stringdist)
 
 # One version by track -> one track can have multiple genius page so keep only the most viewed
 
@@ -227,8 +234,6 @@ hits %>%
   group_by(periode) %>%
   summarise(n_hits = n(), taux = mean(apparie))
 
-# Appariements flous les moins sûrs, à vérifier à l'œil
-g_flou %>% select(song, title, artist, sim) %>% arrange(sim) %>% print(n = 20)
 ```
 
 ```{r}
@@ -247,7 +252,7 @@ hits_genius %>%
   summarise(manquantes = sum(is.na(lyrics)),
             courtes    = sum(n_car < 200, na.rm = TRUE))
 
-# Sample to chekc manually -> shows the approximatove match
+# Sample to check manually -> shows the approximate match
 set.seed(123)
 hits_genius %>%
   slice_sample(n = 30) %>%
@@ -264,7 +269,7 @@ count(hits_genius, paroles_ok, annee_ok)
 
 ```{r}
 
-# Exclude uncoherent match -> suspects lists all the tracks with uncoherent gap
+# Exclude incoherent match -> suspects lists all the tracks with uncoherent gap
 
 suspects <- hits_genius %>%
   filter(!annee_ok) %>%
@@ -287,7 +292,7 @@ hits_genius_clean <- hits_genius %>%
 nrow(hits_genius_clean)
 ```
 
-# Base construction
+## Hit Base construction
 
 ```{r}
 
@@ -334,12 +339,12 @@ base <- hits %>%
   )
 ```
 
-# Control Base construction
+## Control Base construction
 
 ```{r}
-# Construct a base for controlling -> if we identify a change in hits structure after 2012 alos have to check if this is proper to hits by controlling for non hit -> split general tendency to a change in hit structure
+# Construct a base for controlling -> if we identify a change in hits structure after 2012 also have to check if this is proper to hits by controlling for non hit -> split general tendency to a change in hit structure
 
-# List of all the tracks ranked in the Billboard -> bc base our non hits criterion from the target = 0 of teh Hit Predictor but do not observe the criteria so remove from our non hit base all the tracks that appears in this list
+# List of all the tracks ranked in the Billboard -> bc base our non hits criterion from the target = 0 of the Hit Predictor but do not observe the criteria so remove from our non hit base all the tracks that appears in this list
 
 bb_tous <- billboard %>%
   distinct(song, artist) %>%
@@ -445,7 +450,6 @@ non_hits_genius_clean <- non_hits_genius %>%
 nrow(non_hits_genius_clean)
 ```
 
-
 ```{r}
 
 # Contruct the base -> same logic as for the hit bse but : year comes from genius bc not ranked in billboard + position is NA
@@ -476,7 +480,7 @@ base_nh <- non_hits_genius_clean %>%
   )
 ```
 
-# Working on the Lyrics
+# Lyrics Study
 
 ```{r}
 base_hits <- base %>%
@@ -487,7 +491,7 @@ base_complete <- bind_rows(base_hits, base_nh) %>%
   mutate(id = row_number())
 ```
 
-# Cleaning the text
+## Normalization function : cleaning the text
 
 ```{r}
 lignes_frequentes <- base_complete %>%
@@ -497,7 +501,7 @@ lignes_frequentes <- base_complete %>%
   unnest(ligne) %>%
   mutate(ligne = str_squish(ligne)) %>%
   filter(ligne != "", !str_detect(ligne, "^\\[")) %>%
-  distinct(id, ligne) %>%                 # une fois par chanson
+  distinct(id, ligne) %>%                 
   count(ligne, sort = TRUE)
 
 print(lignes_frequentes, n = 40)
@@ -507,16 +511,10 @@ cat(str_sub(base_complete$paroles[10], 1, 300))
 cat(str_sub(base_complete$paroles[10], -300))
 ```
 
-chirus -> (), :, maj..
-(Gabriel:) Solo: FPK (Elucid)
-(Verse 2) (Verse 1)	Epilogue:		
-(spoken)				
-(sung)
-([?])
-2x
-(Solo)			
-(Solo: Henjo Richter)
-(guitar solo)				
+chorus -\> (), :, maj.. (Gabriel:) Solo: FPK (Elucid) (Verse 2) (Verse 1) Epilogue:\
+(spoken)\
+(sung) (\[?\]) 2x (Solo)\
+(Solo: Henjo Richter) (guitar solo)\
 ...
 
 ```{r}
@@ -562,15 +560,16 @@ normaliser_paroles <- function(texte) {
       regex(paste0("^\\[((", mots_sections, ")[^:\\]]*)(:[^\\]]*)?\\]?$"), ignore_case = TRUE),
       "[\\1]")
     
-     # Genius Editorial : [Click here...], crochet non fermé, très long
-        # 8. Crochets mélangés à du texte (traductions, interprètes) : on garde le texte
+    
+        #  Crochets mélangés à du texte (traductions, interprètes) : on garde le texte
     #    "[Guy:] Oh, ciao! [Oh, hello.]" -> "Oh, ciao!"
     #    "L'acqua sul mio corpo [The water...]" -> "L'acqua sul mio corpo"
     melange <- str_detect(l, "^\\[[^\\]]*\\]\\s*\\S") |
                (!str_detect(l, "^\\[") & str_detect(l, "\\[[^\\]]*\\]"))
     l[melange] <- str_squish(str_remove_all(l[melange], "\\[[^\\]]*\\]"))
 
-    # 7. Faux crochets : crochet jamais refermé, lien, ou ligne-crochet très longue
+    #  Faux crochets : crochet jamais refermé, lien, ou ligne-crochet très longue
+    # Genius Editorial : [Click here...], crochet non fermé, très long
     faux_crochet <- str_detect(l, "^\\[") &
       (str_detect(l, regex("click here|https?://", ignore_case = TRUE)) |
        !str_detect(l, "\\]") |
@@ -593,7 +592,6 @@ base_complete <- base_complete %>%
 
 ```
 
-
 ```{r}
 
 # Look at the residuals to spot new anomalies and update the function
@@ -610,9 +608,8 @@ residus <- base_complete %>%
 print(residus, n = 40)
 ```
 
-Editorial text -> click here.../ links	
-(?)
-(?X) -> update fct 
+Editorial text -\> click here.../ links\
+(?) (?X) -\> update fct
 
 ```{r}
 toutes_lignes <- base_complete %>%
@@ -630,19 +627,20 @@ mean(str_detect(toutes_lignes$ligne,
                 regex(paste0("^\\(.*(", mots_sections, ").*\\)$|^(", mots_sections, ").{0,20}:$"),
                       ignore_case = TRUE)))
 ```
-« Après nettoyage, 1,6 % des lignes restent entre parenthèses, essentiellement des chœurs conservés volontairement, et seulement 0,01 % correspondent à des marqueurs de section non reconnus. »
+
+Après nettoyage, 1,6 % des lignes restent entre parenthèses, essentiellement des chœurs conservés volontairement, et seulement 0,01 % correspondent à des marqueurs de section non reconnus.
 
 ```{r}
 
-# Look at the average and maximum loss to spot anormalities and update the function
+# Look at the average and maximum loss to spot abnormalities and update the function
 
 base_complete %>%
    mutate(perte = 1 - nchar(paroles_propres) / nchar(paroles)) %>%
     summarise(perte_moyenne = mean(perte),
                perte_max     = max(perte))
 ```
-One song lost 31% of its lyrics, we look for the song that lost the most and compare its old version with the new one. We observe that teh rule on editorial text is to restrictive because it suppress any line that start with a [] and has more than 60 caracters even if those are lyrics. So we update the function
-After the update, the maximum loss seems to have increased a little to 35%. However, we added a rule that also suppressed the traductions within the lyrics. A new comaprison show that the suppression of the traductions account for a large part of the loss, but also shows that some Verses tags also include the artists and are seen by the function as editorial text. We update the fonction to reduce the tags' size.
+
+One song lost 31% of its lyrics, we look for the song that lost the most and compare its old version with the new one. We observe that the rule on editorial text is to restrictive because it suppress any line that start with a \[\] and has more than 60 characters even if those are lyrics. So we update the function After the update, the maximum loss seems to have increased a little to 35%. However, we added a rule that also suppressed the translations within the lyrics. A new comparison show that the suppression of the translations account for a large part of the loss, but also shows that some Verses tags also include the artists and are seen by the function as editorial text. We update the function to reduce the tags' size.
 
 ```{r}
 
@@ -655,9 +653,10 @@ After the update, the maximum loss seems to have increased a little to 35%. Howe
     summarise(perte_texte_moyenne = mean(perte_texte),
              perte_texte_max     = max(perte_texte))
 ```
-The cleaning only suppress 0,37% of the lyrics, beyong tags, which is relatively low. The maximum lyric loss is if 12.9% on one track, maybe due to a talked introduction.
 
-# Tag Inventory
+The cleaning only suppress 0,37% of the lyrics, beyond tags, which is relatively low. The maximum lyric loss is if 12.9% on one track, maybe due to a talked introduction.
+
+## Tag Inventory
 
 ```{r}
 nombres <- "\\b(one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|\\d+(st|nd|rd|th)?)\\b"
@@ -683,9 +682,10 @@ print(inventaire, n = 40)
 # Combien de balises différentes au total
 nrow(inventaire)
 ```
+
 ```{r}
 
-# Many types of interlude, chorus... -> extract only the type of tag and distinct them from inteepret tag thanks to our section words list
+# Many types of interlude, chorus... -> extract only the type of tag and distinct them from interpret tag thanks to our section words list
 
 type_section <- function(x) {
   x <- str_to_lower(x)
@@ -736,8 +736,7 @@ lignes <- base_complete %>%
   filter(!est_balise)
 ```
 
-Limit : : If an interpret tag meant in reality the beggining of a new verse  (for instance [Drake] instead of [Verse 2: Drake]), the verse is merged with the previous section. But in reality this is rare since Genius recommend to use section tags. However it is a choice of method. 
-
+Limit : : If an interpret tag meant in reality the beggining of a new verse (for instance \[Drake\] instead of \[Verse 2: Drake\]), the verse is merged with the previous section. But in reality this is rare since Genius recommend to use section tags. However it is a choice of method.
 
 ```{r}
 
@@ -772,8 +771,8 @@ base_complete %>%
             part_refrain = mean(refrain_repere),
             .groups = "drop")
 ```
-The coverage is excellent for the hits. Between 95% and 98% of the sections have been identified and between 93% and 96% for the choruses. Genius variables are reliable to study the evolution of hits' structure.
-However this coverage is not as good for the non hits tracks with a coverage of at most 59% for the sections, and only 38% for the choruses of tracks of the first decade. To compare hits and non hits evolution, we will rather rely on Hits Predictor variables.
+
+The coverage is excellent for the hits. Between 95% and 98% of the sections have been identified and between 93% and 96% for the choruses. Genius variables are reliable to study the evolution of hits' structure. However this coverage is not as good for the non hits tracks with a coverage of at most 59% for the sections, and only 38% for the choruses of tracks of the first decade. To compare hits and non hits evolution, we will rather rely on Hits Predictor variables.
 
 ```{r}
 validation <- base_complete %>%
@@ -788,9 +787,394 @@ ggplot(validation, aes(part_chorus_hit, part_avant_refrain)) +
   labs(x = "Chorus start (Hit Predictor, share of duration)",
        y = "Lyrics before first chorus (Genius, share of lines)")
 ```
-As we can see, it seems like both measures are not correlated. The correlation is close to 0 (0.02095184) and the line is almost flat. 
-This is mainly due to the fact that both measures doesn't count the same thing : Genius counts the number of lines befire the chorus so ignore instrumental introduction while chorus_hit measures the time in seconds.
-How to find the most reliable one :
-- manual verif on a sample -> note the real moment the chorus starts 
-- Look if the variable varies with the genre -> rap lusic often start with a hook
-- add another set -> Harmonix Set on Github with manually anotated time strcutures -> could compare both references for songs in common
+
+As we can see, it seems like both measures are not correlated. The correlation is close to 0 (0.02095184) and the line is almost flat. This is mainly due to the fact that both measures doesn't count the same thing : Genius counts the number of lines before the chorus so ignore instrumental introduction while chorus_hit measures the time in seconds. How to find the most reliable one : - manual verif on a sample -\> note the real moment the chorus starts - Look if the variable varies with the genre -\> rap music often start with a hook - add another set -\> Harmonix Set on Github with manually anotated time structure -\> could compare both references for songs in common
+
+# Text mining 
+
+## Word list
+
+```{r}
+# Cutting lyrics in words
+
+mots <- base_complete |>
+  select(id, hit, periode, paroles_propres) |>
+  mutate(ligne = str_split(paroles_propres, "\n")) |>
+  unnest(ligne) |>
+  filter(!str_detect(ligne, "^\\[")) |>  # on enlève les balises
+  distinct(id, ligne, .keep_all = TRUE) |> # chaque ligne une fois par chanson
+  unnest_tokens(mot, ligne)                 # une ligne par mot
+```
+
+```{r}
+themes <- tribble(
+  ~theme,      ~mot,
+  "Love",     "mine",
+  "Love",     "loving",
+  "Love",     "loved",
+  "Love",     "babe",
+  "Love",     "kiss",
+  "Love", "baby",
+  "Love", "girlfriend",
+  "Love", "boyfriend",
+  "Love", "lovers",
+  "Love", "lover",
+  "Money",    "money",
+  "Money",    "cash",
+  "Money",    "rich",
+  "Money",    "dollars",
+  "Money",    "paid",
+  "Money", "bag",
+  "Money", "diamonds",
+  "Money", "buy",
+  "Money", "gucci",
+  "Money", "gold",
+  "Party",      "party",
+  "Party",      "dance",
+  "Party",      "dancing",
+  "Party",      "club",
+  "Party",      "drink",
+  "Party", "night",
+  "Party", "tonight",
+  "Party", "crazy",
+  "Party", "rock",
+  "Party", "shake",
+  "Sadness", "cry",
+  "Sadness", "crying",
+  "Sadness", "tears",
+  "Sadness", "lonely",
+  "Sadness", "pain",
+  "Sadness", "die",
+  "Sadness", "hate",
+  "Sadness", "hurt",
+  "Sadness", "sad",
+  "Sadness", "darkness",
+  "Violence", "death",
+  "Cursing", "bitch",
+  "Cursing", "ass",
+  "Cursing", "fuck",
+  "Cursing", "fucking",
+  "Cursing", "hoes",
+  "Cursing", "pussy",
+  "Cursing", "motherfucker",
+  "Cursing", "damn",
+  "Cursing", "bitches",
+  "Cursing", "fuckin",
+  "Violence", "smoke",
+  "Violence", "hood",
+  "Violence", "fight",
+  "Violence", "dead",
+  "Violence", "street",
+  "Violence", "blood",
+  "Violence", "kill",
+  "Violence", "shot",
+  "Violence", "war",
+  "Violence", "gun",
+  "Positive", "chance",
+  "Positive", "friends",
+  "Positive", "hope",
+  "Positive", "free",
+  "Positive", "perfect",
+  "Positive", "smile",
+  "Positive", "cool",
+  "Positive", "family",
+  "Positive", "peace",
+  "Positive", "laugh",
+  "Negative", "hard",
+  "Negative", "hell",
+  "Negative", "dark",
+  "Negative", "trouble",
+  "Negative", "tired",
+  "Negative", "fear",
+  "Negative", "scream",
+  "Negative", "bad",
+  "Negative", "wrong",
+  "Negative", "lost",
+  
+  
+)
+```
+
+```{r}
+onomatopees <- c("yeah", "yea", "oh", "ohh", "ooh", "oooh", "ah", "uh", "huh", "hey",
+                 "la", "na", "da", "woo", "whoa", "woah", "ay", "ayy", "yo", "eh",
+                 "ha", "mm", "mmm", "hmm", "skrrt", "brr", "wanna", "gonna", "gotta")
+
+mots %>%
+  mutate(mot = str_replace_all(mot, "’", "'")) %>%       # apostrophe courbe -> droite
+  anti_join(stop_words, by = c("mot" = "word")) %>%
+  filter(!mot %in% onomatopees,                           # 1. la liste
+         !str_detect(mot, "(.)\\1\\1"),                    # 2. lettre répétée 3 fois : "yeahhh", "ooooh"
+         nchar(mot) > 2) %>%                               # 3. mots de 1 ou 2 lettres : "oh", "la", "na"
+  count(mot, sort = TRUE) %>%
+  print(n = 100)
+```
+### Theme by song
+
+we look at the lyrics' words and keep only those within the list, then we keep only one line by theme for the themes present in the song. A song can have multiple themes since what is interesting for our analysis is the share of song that talk about specific themes.
+
+```{r}
+themes_par_chanson <- mots %>%
+  inner_join(themes, by = "mot") %>%
+  distinct(id, theme)
+```
+
+```{r}
+n_chansons <- base_complete %>%
+  filter(hit == 1) %>%
+  count(periode, name = "total")
+
+themes_par_chanson %>%
+  inner_join(base_complete %>% filter(hit == 1) %>% select(id, periode), by = "id") %>%
+  count(periode, theme) %>%
+  left_join(n_chansons, by = "periode") %>%
+  mutate(part = n / total) %>%
+  select(theme, periode, part) %>%
+  pivot_wider(names_from = periode, values_from = part)
+```
+With the current word list, we have around 77-78% of songs that talk about Love, which could be overproportioned. I have decided to remove "love" and "heart" from the category "Love", since these world can be present in almost all songs but not always to talk about love. I updated a more restrictive list by replacing these world with "mine" and "babe". We now have rates of 61% for before 2012 and 54% for after 2012.
+
+```{r}
+themes_par_chanson %>%
+  inner_join(base_complete %>% filter(hit == 1) %>% select(id, periode), by = "id") %>%
+  count(periode, theme) %>%
+  left_join(n_chansons, by = "periode") %>%
+  mutate(part = n / total,
+         periode = factor(periode, levels = c("avant 2012", "après 2012"))) %>%
+  ggplot(aes(x = theme, y = part, fill = periode)) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "Part des hits", fill = NULL,
+       title = "Thèmes des hits avant et après 2012")
+```
+### Hits vs Non hits
+
+```{r}
+
+# Data set with 1 if the song talk about a certain theme, 0 if not
+chansons_themes <- base_complete %>%
+  select(id, hit, annee, periode, decennie, genre) %>%
+  left_join(themes_par_chanson %>%
+              mutate(present = 1L) %>%
+              pivot_wider(names_from = theme, values_from = present),
+            by = "id") %>%
+  mutate(across(any_of(unique(themes$theme)), ~ replace_na(.x, 0L)))
+
+head(chansons_themes)
+```
+```{r}
+chansons_themes %>%
+  group_by(hit, decennie) %>%
+  summarise(Cursing = mean(Cursing),
+            Money   = mean(Money),
+            Love    = mean(Love),
+            .groups = "drop") %>%
+  pivot_longer(c(Cursing, Money, Love), names_to = "theme", values_to = "part") %>%
+  mutate(groupe   = if_else(hit == 1, "Hits", "Non-hits"),
+         decennie = if_else(decennie == "00s", "2000s", "2010s")) %>%
+  ggplot(aes(x = decennie, y = part, color = groupe, group = groupe)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_text(aes(label = scales::percent(part, accuracy = 1)),
+            vjust = -1, size = 3.5, show.legend = FALSE) +
+  facet_wrap(~ theme) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  scale_color_manual(values = c("Hits" = "#1DB954", "Non-hits" = "#9E9E9E")) +
+  labs(x = NULL, y = "Share of songs", color = NULL,
+       title = "Lyrics themes in hits and non-hits, by decade") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r}
+hits_themes <- chansons_themes %>% filter(hit == 1)
+
+reg_cursing <- lm(Cursing ~ periode + genre, data = hits_themes)
+summary(reg_cursing)
+
+reg_money <- lm(Money ~ periode + genre, data = hits_themes)
+summary(reg_money)
+
+reg_love <- lm(Love ~ periode + genre, data = hits_themes)
+summary(reg_love)
+```
+## LDA
+
+### Words Indentification
+
+```{r}
+
+# Filter the words that do not correspond to any theme -> the, oooh, are...
+mots_lda <- mots %>%
+  mutate(mot = str_replace_all(mot, "’", "'")) %>%
+  anti_join(stop_words, by = c("mot" = "word")) %>%
+  filter(!mot %in% onomatopees,
+         !str_detect(mot, "(.)\\1\\1"),
+         nchar(mot) > 2)
+```
+
+```{r}
+
+# Only keep the words that appear in more than 10 songs = recurring words
+mots_utiles <- mots_lda %>%
+  distinct(id, mot) %>%
+  count(mot) %>%
+  filter(n >= 10)
+
+dtm <- mots_lda %>%
+  semi_join(mots_utiles, by = "mot") %>%
+  count(id, mot) %>%
+  cast_dtm(id, mot, n)
+```
+
+### Fit 3 models 
+
+```{r}
+#| eval: false
+lda_6  <- LDA(dtm, k = 6,  control = list(seed = 123))
+lda_8  <- LDA(dtm, k = 8,  control = list(seed = 123))
+lda_10 <- LDA(dtm, k = 10, control = list(seed = 123))
+
+saveRDS(lda_6,  "data/lda_6.rds")
+saveRDS(lda_8,  "data/lda_8.rds")
+saveRDS(lda_10, "data/lda_10.rds")
+```
+
+```{r}
+lda_6  <- readRDS("data/lda_6.rds")
+lda_8  <- readRDS("data/lda_8.rds")
+lda_10 <- readRDS("data/lda_10.rds")
+```
+
+### Choosing the best model
+
+We have 3 models : 6,8 and 10 themes. We look at each ones and the words composing their themes and choose the model for which the themes are the most interpretable.
+
+```{r}
+tidy(lda_6, matrix = "beta") %>%
+  group_by(topic) %>%
+  slice_max(beta, n = 10) %>%
+  summarise(mots = paste(term, collapse = ", "))
+
+tidy(lda_8, matrix = "beta") %>%
+  group_by(topic) %>%
+  slice_max(beta, n = 10) %>%
+  summarise(mots = paste(term, collapse = ", "))
+
+tidy(lda_10, matrix = "beta") %>%
+  group_by(topic) %>%
+  slice_max(beta, n = 10) %>%
+  summarise(mots = paste(term, collapse = ", "))
+```
+I decided to keep the LDA with 6 themes since it is easier to give a sense to the list of words found.
+With the given words, we try to establish a first version of the categories :
+Topic 1 = Cursing / Raw language
+Topic 2 = Breakup and relationships
+Topic 3 = Party
+Topic 4 = Life
+Topic 5 = Violence and death
+Topic 6 = Love and emotions
+
+### Namming the topics
+
+```{r}
+# Share of each themes in each songs
+lda <- lda_6
+
+gamma <- tidy(lda, matrix = "gamma") %>%
+  mutate(id = as.integer(document)) %>%
+  select(id, topic, gamma) %>%
+  left_join(base_complete %>% select(id, titre, artiste, hit, periode, decennie, genre),
+            by = "id")
+```
+
+```{r}
+# Most typical hit songs in each theme
+gamma %>%
+  filter(hit == 1) %>%  
+  group_by(topic) %>%
+  slice_max(gamma, n = 5) %>%
+  select(topic, titre, artiste, gamma) %>%
+  print(n = 50)
+```
+
+```{r}
+noms_themes <- tibble(topic = 1:6,
+                      nom   = c("Money, Luxury & Explicit Language", "Relationships & Breakups", "Party", "Music & Everyday Life", "Violence & Death", "Love & Emotions"))
+
+gamma <- gamma %>% left_join(noms_themes, by = "topic")
+```
+
+### Themes evolutions in hits before and after 2012
+
+```{r}
+gamma %>%
+  filter(hit == 1) %>%
+  group_by(nom, periode) %>%
+  summarise(part_moyenne = mean(gamma), .groups = "drop") %>%
+  mutate(periode = factor(periode, levels = c("avant 2012", "après 2012"))) %>%
+  ggplot(aes(x = nom, y = part_moyenne, fill = periode)) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = scales::percent) +
+  coord_flip() +
+  labs(x = NULL, y = "Part moyenne du thème dans les hits", fill = NULL,
+       title = "Thèmes LDA des hits avant et après 2012")
+```
+```{r}
+reg_lda_argent <- lm(gamma ~ periode + genre,
+                     data = gamma %>%
+                       filter(hit == 1, nom == "Money, Luxury & Explicit Language") %>%
+                       mutate(periode = factor(periode, levels = c("avant 2012", "après 2012"))))
+summary(reg_lda_argent)
+```
+## Comparing both methods 
+
+```{r}
+gamma %>%
+  filter(nom == "Money, Luxury & Explicit Language") %>%
+  left_join(chansons_themes %>% select(id, Money), by = "id") %>%
+  group_by(Money) %>%
+  summarise(part_moyenne_lda = mean(gamma))
+```
+```{r}
+comparaison <- bind_rows(
+
+  gamma %>%
+    filter(topic == 1) %>%
+    left_join(chansons_themes %>% select(id, dico = Money), by = "id") %>%
+    mutate(paire = "Money (dico) vs topic 1"),
+
+  gamma %>%
+    filter(topic == 1) %>%
+    left_join(chansons_themes %>% select(id, dico = Cursing), by = "id") %>%
+    mutate(paire = "Cursing (dico) vs topic 1"),
+
+  gamma %>%
+    filter(topic == 3) %>%
+    left_join(chansons_themes %>% select(id, dico = Party), by = "id") %>%
+    mutate(paire = "Party (dico) vs topic 3"),
+
+  gamma %>%
+    filter(topic == 6) %>%
+    left_join(chansons_themes %>% select(id, dico = Love), by = "id") %>%
+    mutate(paire = "Love (dico) vs topic 6")
+)
+
+comparaison %>%
+  group_by(paire, dico) %>%
+  summarise(part_moyenne = mean(gamma), .groups = "drop") %>%
+  mutate(dico = if_else(dico == 1, "Theme found by dictionary", "Theme not found")) %>%
+  ggplot(aes(x = dico, y = part_moyenne, fill = dico)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = scales::percent(part_moyenne, accuracy = 1)),
+            vjust = -0.5, size = 3.5) +
+  facet_wrap(~ paire) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.15))) +
+  scale_fill_manual(values = c("Theme found by dictionary" = "#1DB954",
+                               "Theme not found"           = "#9E9E9E")) +
+  labs(x = NULL, y = "Average share of the LDA topic", fill = NULL,
+       title = "Dictionary vs LDA: do both methods identify the same songs?") +
+  theme_minimal() +
+  theme(legend.position = "bottom", axis.text.x = element_blank())
+```
+
