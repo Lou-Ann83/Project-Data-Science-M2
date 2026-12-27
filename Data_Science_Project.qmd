@@ -15,6 +15,8 @@ library(stringdist)
 library(tidytext)
 library(topicmodels)
 library(reshape2)
+library(textstem)
+library(modelsummary)
 
 ```
 
@@ -901,11 +903,11 @@ onomatopees <- c("yeah", "yea", "oh", "ohh", "ooh", "oooh", "ah", "uh", "huh", "
                  "ha", "mm", "mmm", "hmm", "skrrt", "brr", "wanna", "gonna", "gotta")
 
 mots %>%
-  mutate(mot = str_replace_all(mot, "’", "'")) %>%       # apostrophe courbe -> droite
+  mutate(mot = str_replace_all(mot, "’", "'")) %>%     
   anti_join(stop_words, by = c("mot" = "word")) %>%
-  filter(!mot %in% onomatopees,                           # 1. la liste
-         !str_detect(mot, "(.)\\1\\1"),                    # 2. lettre répétée 3 fois : "yeahhh", "ooooh"
-         nchar(mot) > 2) %>%                               # 3. mots de 1 ou 2 lettres : "oh", "la", "na"
+  filter(!mot %in% onomatopees,                           
+         !str_detect(mot, "(.)\\1\\1"),                  
+         nchar(mot) > 2) %>%                          
   count(mot, sort = TRUE) %>%
   print(n = 100)
 ```
@@ -1117,8 +1119,8 @@ gamma %>%
   geom_col(position = "dodge") +
   scale_y_continuous(labels = scales::percent) +
   coord_flip() +
-  labs(x = NULL, y = "Part moyenne du thème dans les hits", fill = NULL,
-       title = "Thèmes LDA des hits avant et après 2012")
+  labs(x = NULL, y = "Average share of the themes in the hits", fill = NULL,
+       title = "LDA themes of hits before and after 2012")
 ```
 ```{r}
 reg_lda_argent <- lm(gamma ~ periode + genre,
@@ -1176,5 +1178,293 @@ comparaison %>%
        title = "Dictionary vs LDA: do both methods identify the same songs?") +
   theme_minimal() +
   theme(legend.position = "bottom", axis.text.x = element_blank())
+```
+## Lemmatization
+
+```{r}
+mots_lemma <- mots %>%
+  mutate(mot   = str_replace_all(mot, "’", "'"),
+         lemme = lemmatize_words(mot))
+```
+
+```{r}
+mots_lemma %>%
+  distinct(mot, lemme) %>%
+  filter(mot != lemme) %>%
+  head(40)
+```
+```{r}
+mots_lemma %>%
+  filter(mot != lemme) %>%
+  count(mot, lemme, sort = TRUE) %>%
+  print(n = 100)
+```
+
+Some mistakes such as : number = numb, tired = tire. We create a correction table with some identified mistakes. 
+
+```{r}
+corrections <- tribble(
+  ~mot,     ~lemme_corrige,
+  "tired",  "tired",
+  "number", "number",
+  "niggas", "nigga",
+  "i'ma", "be"
+  )
+```
+
+```{r}
+mots_lemma <- mots_lemma %>%
+  left_join(corrections, by = "mot") %>%
+  mutate(lemme = coalesce(lemme_corrige, lemme)) %>%
+  select(-lemme_corrige)
+```
+
+### LDA
+
+```{r}
+mots_lda_lemma <- mots_lemma %>%
+  anti_join(stop_words, by = c("mot" = "word")) %>%
+  filter(!mot %in% onomatopees,
+         !str_detect(mot, "(.)\\1\\1"),
+         nchar(mot) > 2) %>%
+  mutate(mot = lemme)
+```
+
+```{r}
+mots_utiles_lemma <- mots_lda_lemma %>%
+  distinct(id, mot) %>%
+  count(mot) %>%
+  filter(n >= 10)
+
+dtm_lemma <- mots_lda_lemma %>%
+  semi_join(mots_utiles_lemma, by = "mot") %>%
+  count(id, mot) %>%
+  cast_dtm(id, mot, n)
+```
+
+```{r}
+
+#| eval: false
+lda_6_lemma  <- LDA(dtm_lemma, k = 6,  control = list(seed = 123))
+lda_8_lemma  <- LDA(dtm_lemma, k = 8,  control = list(seed = 123))
+lda_10_lemma <- LDA(dtm_lemma, k = 10, control = list(seed = 123))
+
+saveRDS(lda_6_lemma,  "data/lda_6_lemma.rds")
+saveRDS(lda_8_lemma,  "data/lda_8_lemma.rds")
+saveRDS(lda_10_lemma, "data/lda_10_lemma.rds")
+
+```
+
+```{r}
+lda_6_lemma  <- readRDS("data/lda_6_lemma.rds")
+lda_8_lemma  <- readRDS("data/lda_8_lemma.rds")
+lda_10_lemma <- readRDS("data/lda_10_lemma.rds")
+```
+
+```{r}
+tidy(lda_6_lemma, matrix = "beta") %>%
+  group_by(topic) %>%
+  slice_max(beta, n = 10) %>%
+  summarise(mots = paste(term, collapse = ", "))
+
+tidy(lda_8_lemma, matrix = "beta") %>%
+  group_by(topic) %>%
+  slice_max(beta, n = 10) %>%
+  summarise(mots = paste(term, collapse = ", "))
+
+tidy(lda_10_lemma, matrix = "beta") %>%
+  group_by(topic) %>%
+  slice_max(beta, n = 10) %>%
+  summarise(mots = paste(term, collapse = ", "))
+```
+As for the LDA without lemmatization, we keep the model with 6 themes since they are easier to interpret.
+
+```{r}
+# Share of each theme in each song
+lda_lemma <- lda_6_lemma
+
+gamma_lemma <- tidy(lda_lemma, matrix = "gamma") %>%
+  mutate(id = as.integer(document)) %>%
+  select(id, topic, gamma) %>%
+  left_join(base_complete %>% select(id, titre, artiste, hit, periode, decennie, genre),
+            by = "id") %>%
+  left_join(noms_themes, by = "topic")
+```
+
+```{r}
+# Most typical hit songs in each theme
+gamma_lemma %>%
+  filter(hit == 1) %>%  
+  group_by(topic) %>%
+  slice_max(gamma, n = 5) %>%
+  select(topic, titre, artiste, gamma) %>%
+  print(n = 50)
+```
+
+```{r}
+noms_themes_lemma <- tibble(topic = 1:6,
+                      nom   = c("Party and Alcohol", "Money, Luxury & Explicit Language", "Seduction", "Optimism & Everyday Life", "Darkness & Death", "Love & Breakups"))
+
+gamma_lemma <- gamma_lemma %>% left_join(noms_themes, by = "topic")
+```
+
+```{r}
+themes_par_chanson_lemma <- mots_lemma %>%
+  inner_join(distinct(themes), by = c("lemme" = "mot"), relationship = "many-to-many") %>%
+  distinct(id, theme)
+
+chansons_themes_lemma <- base_complete %>%
+  select(id) %>%
+  left_join(themes_par_chanson_lemma %>%
+              mutate(present = 1L) %>%
+              pivot_wider(names_from = theme, values_from = present),
+            by = "id") %>%
+  mutate(across(-id, ~ replace_na(.x, 0L)))
+
+hits_themes_lemma <- hits %>%
+  left_join(chansons_themes_lemma, by = "id")
+```
+
+# Final Analysis
+
+## Preparation
+
+```{r}
+hits <- base_complete %>%
+  filter(hit == 1, genre != "misc") %>%
+  mutate(part_chorus_hit = chorus_hit / (duree_min * 60),
+         genre = relevel(factor(genre), ref = "pop"))
+
+all <- base_complete %>%
+  filter(genre != "misc") %>%
+  mutate(annees_2010 = as.integer(decennie == "10s"),
+         part_chorus_hit = chorus_hit / (duree_min * 60),
+         genre = relevel(factor(genre), ref = "pop"))
+```
+
+## H1 : Hits' structure has changed after 2012 
+
+```{r}
+reg_duree      <- lm(duree_min          ~ apres_2012 + genre + featuring, data = hits)
+reg_refrain    <- lm(part_avant_refrain ~ apres_2012 + genre + featuring, data = hits)
+reg_chorus_hit <- lm(part_chorus_hit    ~ apres_2012 + genre + featuring, data = hits)
+reg_sections   <- lm(n_sections         ~ apres_2012 + genre + featuring, data = hits)
+reg_n_refrains <- lm(n_refrains         ~ apres_2012 + genre + featuring, data = hits)
+reg_intro      <- lm(a_intro            ~ apres_2012 + genre + featuring, data = hits)
+reg_tempo      <- lm(tempo              ~ apres_2012 + genre + featuring, data = hits)
+
+summary(reg_duree)
+summary(reg_refrain)
+summary(reg_chorus_hit)
+summary(reg_sections)
+summary(reg_n_refrains)
+summary(reg_intro)
+summary(reg_tempo)
+```
+
+```{r}
+modelsummary(
+  list("Duration (min)"         = reg_duree,
+       "Lyrics before chorus"   = reg_refrain,
+       "Chorus start (share)"   = reg_chorus_hit,
+       "Number of sections"     = reg_sections),
+  stars    = TRUE,
+  coef_omit = "genre",
+  gof_map  = c("nobs", "r.squared"),
+  title    = "H1: change in hit structure after 2012"
+)
+```
+
+## H2 : These changes are proper to hits
+
+```{r}
+reg_did_duree   <- lm(duree_min       ~ hit * annees_2010 + genre, data = all)
+reg_did_chorus  <- lm(part_chorus_hit ~ hit * annees_2010 + genre, data = all)
+reg_did_sections <- lm(sections       ~ hit * annees_2010 + genre, data = all)
+```
+
+```{r}
+modelsummary(
+  list("Duration (min)"       = reg_did_duree,
+       "Chorus start (share)" = reg_did_chorus,
+       "Number of sections"   = reg_did_sections),
+  coef_map = c("hit"              = "Hit",
+               "annees_2010"      = "2010s",
+               "hit:annees_2010"  = "Hit × 2010s"),
+  stars   = TRUE,
+  gof_map = c("nobs", "r.squared"),
+  title   = "H2: is the change specific to hits? (hits vs non-hits, 2000s vs 2010s)",
+  notes   = "All regressions control for genre. Reference: non-hits in the 2000s."
+)
+```
+
+## H2 (following) : Success parameters have changed 
+
+```{r}
+reg_succes <- glm(hit ~ (duree_min + part_chorus_hit + sections + tempo) * annees_2010 + genre,
+                  data = all, family = binomial)
+summary(reg_succes)
+```
+## H3 : Songs' themes have changed 
+
+```{r}
+hits_themes_lemma <- hits %>%
+  left_join(chansons_themes_lemma, by = "id")
+
+reg_cursing  <- lm(Cursing  ~ apres_2012 + genre, data = hits_themes_lemma)
+reg_money    <- lm(Money    ~ apres_2012 + genre, data = hits_themes_lemma)
+reg_love     <- lm(Love     ~ apres_2012 + genre, data = hits_themes_lemma)
+reg_party    <- lm(Party    ~ apres_2012 + genre, data = hits_themes_lemma)
+reg_sadness  <- lm(Sadness  ~ apres_2012 + genre, data = hits_themes_lemma)
+reg_violence <- lm(Violence ~ apres_2012 + genre, data = hits_themes_lemma)
+reg_positive <- lm(Positive ~ apres_2012 + genre, data = hits_themes_lemma)
+reg_negative <- lm(Negative ~ apres_2012 + genre, data = hits_themes_lemma)
+
+modelsummary(
+  list("Cursing"  = reg_cursing,
+       "Money"    = reg_money,
+       "Love"     = reg_love,
+       "Party"    = reg_party,
+       "Sadness"  = reg_sadness,
+       "Violence" = reg_violence,
+       "Positive" = reg_positive,
+       "Negative" = reg_negative),
+  coef_map = c("apres_2012" = "After 2012"),
+  stars    = TRUE,
+  gof_map  = c("nobs", "r.squared"),
+  title    = "Lyrics themes in hits after 2012 (dictionary, lemmatized)",
+  notes    = "Linear probability models: coefficients in percentage points. All regressions control for genre."
+)
+```
+## Robustness
+
+```{r}
+# 1. Pondérer par le succès : les hits restés longtemps comptent plus
+reg_duree_pond <- lm(duree_min ~ apres_2012 + genre + featuring, data = hits, weights = semaines)
+
+# 2. Sans contrôle du genre : la part du changement due à la montée du rap
+reg_duree_sans_genre <- lm(duree_min ~ apres_2012, data = hits)
+
+# 3. Test placebo : une fausse date de rupture, avant le streaming
+reg_duree_placebo <- lm(duree_min ~ I(annee >= 2008) + genre,
+                        data = hits %>% filter(annee < 2012))
+# 4. Sans 2018-2019, pour écarter l'effet TikTok
+reg_duree_sans_tiktok <- lm(duree_min ~ apres_2012 + genre + featuring,
+                            data = hits %>% filter(annee <= 2017)) 
+
+summary(reg_duree_pond)
+summary(reg_duree_sans_genre)
+summary(reg_duree_placebo )
+summary(reg_duree_sans_tiktok)
+
+
+```
+# Focus Rap
+
+```{r}
+rap <- hits %>% filter(genre == "rap")
+
+reg_rap_duree   <- lm(duree_min          ~ apres_2012 + featuring, data = rap)
+reg_rap_refrain <- lm(part_avant_refrain ~ apres_2012 + featuring, data = rap)
 ```
 
